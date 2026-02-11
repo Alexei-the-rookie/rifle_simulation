@@ -1,0 +1,14 @@
+# - Config file for the rifle package
+# It defines the following variables
+#  rifle_INCLUDE_DIRS - include directories for FooBar
+#  rifle_LIBRARIES    - libraries to link against
+#  rifle_EXECUTABLE   - the bar executable
+
+set(rifle_INCLUDE_DIRS "@CONF_INCLUDE_DIRS@")
+
+# Our library dependencies (contains definitions for IMPORTED targets)
+include("${rifle_DIR}/export_rifle.cmake")
+
+# These are IMPORTED targets created by rifleTargets.cmake
+
+
