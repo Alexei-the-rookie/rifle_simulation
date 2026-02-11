@@ -2,7 +2,7 @@
 <robot name="wheel_leg_initial_pose" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!-- 包含宏定义 -->
-  <xacro:include filename="$(find balance_bot)/urdf/leg_initial_pose_module.xacro" />
+  <xacro:include filename="$(find rifle)/urdf/leg_initial_pose_module.xacro" />
 
   <!-- 定义机器人参数 -->
   <xacro:property name="body_length" value="0.4" />
@@ -127,7 +127,7 @@
   <!-- Gazebo ROS控制插件 -->
   <gazebo>
     <plugin name="gz_ros2_control::GazeboSimROS2ControlPlugin" filename="libgz_ros2_control-system.so">
-      <parameters>$(find balance_bot)/config/controllers.yaml</parameters>
+      <parameters>$(find rifle)/config/controllers.yaml</parameters>
     </plugin>
   </gazebo>
 

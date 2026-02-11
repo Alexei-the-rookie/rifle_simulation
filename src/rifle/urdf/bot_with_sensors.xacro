@@ -2,7 +2,7 @@
 <robot name="wheel_leg_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!-- 包含基础模型 -->
-  <xacro:include filename="$(find balance_bot)/urdf/wheel_leg_initial_pose.xacro" />
+  <xacro:include filename="$(find rifle)/urdf/wheel_leg_initial_pose.xacro" />
 
   <!-- 添加IMU传感器插件 -->
   <gazebo reference="base_link">
