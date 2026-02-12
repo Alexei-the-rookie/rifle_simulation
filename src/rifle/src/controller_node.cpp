@@ -277,42 +277,64 @@ void ControllerNode::joint_state_callback(const sensor_msgs::msg::JointState::Sh
         return -1;
     };
 
-    // Left Hip
-    int idx = get_idx("left_hip_joint");
-    if (idx != -1) {
-        theta_bl_joint_pos = -msg->position[idx] + offset_hip;
-        dtheta_bl_joint_vel = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
-    }
-    // Left Knee
-    idx = get_idx("left_knee_joint");
-    if (idx != -1) {
-        theta_kl = -msg->position[idx] + offset_knee;
-        dtheta_kl = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
-    }
-    // Left Wheel
-    idx = get_idx("left_wheel_joint");
-    if (idx != -1) {
-        theta_wl = msg->position[idx];
-        dtheta_wl = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
+    // Initialize wheel offsets on first reliable data
+    if (!wheel_offsets_initialized) {
+        int idx_wl = get_idx("left_wheel_joint");
+        int idx_wr = get_idx("right_wheel_joint");
+        if (idx_wl != -1 && idx_wr != -1) {
+            theta_wl_offset = msg->position[idx_wl];
+            // Right wheel convention: theta_wr = -msg->position
+            theta_wr_offset = -msg->position[idx_wr];
+
+            wheel_offsets_initialized = true;
+            RCLCPP_INFO(this->get_logger(), "Wheel offsets initialized. L: %.4f, R: %.4f", theta_wl_offset, theta_wr_offset);
+        }
     }
 
-    // Right Leg (Mirrored)
-    // Model +Y, Sensor -Y usually (as per Python notes)
-    // Logic: theta_model = -theta_sensor
+    // --- Corrected Kinematics based on URDF ---
+    // Zero conf: Hip -0.6 (Forward), Knee 1.2 (Bent Back).
+    // Target Vertical: Hip 0, Knee 0.
+
+    // Left Hip (Axis +Y, Positive q = Pitch Down/Forward)
+    // q=0 -> th=0.6. q=0.6 -> th=0. Slope = -1.
+    // eq: th = 0.6 - q
+    int idx = get_idx("left_hip_joint");
+    if (idx != -1) {
+        theta_bl_joint_pos = 0.6 - msg->position[idx];
+        dtheta_bl_joint_vel = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
+    }
+
+    // Left Knee (Axis -Y, Positive q = Straighten/Back)
+    // q=0 -> th=1.2 (Bent). q=1.2 -> th=0 (Straight). Slope = -1.
+    // eq: th = 1.2 - q
+    idx = get_idx("left_knee_joint");
+    if (idx != -1) {
+        theta_kl = 1.2 - msg->position[idx];
+        dtheta_kl = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
+    }
+
+    // Right Hip (Axis -Y, Positive q = Pitch Up/Back)
+    // q=0 -> th=0.6. Stand requires Pitch Down -> Negative q (-0.6).
+    // q=-0.6 -> th=0. Slope = +1.
+    // eq: th = q + 0.6
     idx = get_idx("right_hip_joint");
     if (idx != -1) {
-        theta_br_joint_pos = msg->position[idx] + offset_hip;
+        theta_br_joint_pos = msg->position[idx] + 0.6;
         dtheta_br_joint_vel = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
     }
+
+    // Right Knee (Axis -Y, Positive q = Straighten/Back)
+    // q=0 -> th=1.2. q=1.2 -> th=0. Slope = -1.
+    // eq: th = 1.2 - q
     idx = get_idx("right_knee_joint");
     if (idx != -1) {
-        theta_kr = msg->position[idx] + offset_knee;
-        dtheta_kr = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
+        theta_kr = 1.2 - msg->position[idx];
+        dtheta_kr = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
     }
     idx = get_idx("right_wheel_joint");
     if (idx != -1) {
-        theta_wr = -msg->position[idx];
-        dtheta_wr = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
+        theta_wr = msg->position[idx] - theta_wr_offset;
+        dtheta_wr = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
     }
 }
 
@@ -411,6 +433,137 @@ void ControllerNode::get_ref_state_vector(Eigen::VectorXd &ref_state) {
 void ControllerNode::lqr_control(const Eigen::VectorXd &state) {
     if (!lqr_initialized) return;
 
+    // --- Startup / Recovery Logic ---
+    // Check if the robot is in a valid state for LQR balancing.
+    // If legs are too short (collapsed) or angles too large, use a simple PD to stand up.
+    bool angle_safe = std::abs(theta_bl) < 0.6 && std::abs(theta_br) < 0.6; // ~35 deg
+
+    // Stricter Height Check: Must be close to target and symmetric
+    double h_err_l = std::abs(L_virtual_l - target_height);
+    double h_err_r = std::abs(L_virtual_r - target_height);
+    double h_diff = std::abs(L_virtual_l - L_virtual_r);
+
+    bool height_safe = (h_err_l < 0.05) && (h_err_r < 0.05) && (h_diff < 0.05);
+
+    // Roll Check (Ensure robot is not lying on side)
+    bool roll_safe = std::abs(roll) < 0.3; // ~17 deg
+
+    bool pitch_safe = std::abs(theta_b) < 0.6;
+
+    // Combine checks
+    bool current_safe = angle_safe && height_safe && pitch_safe && roll_safe;
+
+    // Stability Timer: Must be safe for continuous time to engage LQR
+    static int safe_counter = 0;
+    if (current_safe) {
+        safe_counter++;
+    } else {
+        safe_counter = 0;
+    }
+
+    // Require 100 control cycles (1.0 second) of safety before engaging
+    bool safe_to_balance = (safe_counter > 100);
+
+    if (!safe_to_balance) {
+        static int log_cnt = 0;
+        if (log_cnt++ % 100 == 0) {
+            RCLCPP_WARN(this->get_logger(),
+                "Startup Mode: L:%.3f, R:%.3f (Target %.3f). HeightSafe: %d, Roll: %.2f. Cnt: %d",
+                L_virtual_l, L_virtual_r, target_height, height_safe, roll, safe_counter);
+        }
+
+        // 1. Wheel Torques -> 0 (Don't spin!)
+        cmd_wheel_torque_l = 0.0;
+        cmd_wheel_torque_r = 0.0;
+
+        // 2. Leg Extension Control (Virtual P-Control)
+        // Force to push body up (Z axis basically)
+        double kp_h_startup = 2000.0;
+        double kd_h_startup = 100.0;
+        double F_l = kp_h_startup * (target_height - L_virtual_l) + kd_h_startup * (0.0 - DL_virtual_l);
+        double F_r = kp_h_startup * (target_height - L_virtual_r) + kd_h_startup * (0.0 - DL_virtual_r);
+
+        // Add Gravity Comp (approx)
+        double F_gravity = (m_b * g) / 2.0;
+        F_l += F_gravity;
+        F_r += F_gravity;
+
+        // 3. Leg Angle Control (Keep legs vertical under body)
+        // Torque to rotate leg
+        double kp_ang_startup = 100.0;
+        double kd_ang_startup = 5.0;
+        double T_l = kp_ang_startup * (0 - theta_bl) + kd_ang_startup * (0.0 - dtheta_bl);
+        double T_r = kp_ang_startup * (0 - theta_br) + kd_ang_startup * (0.0 - dtheta_br);
+
+        // Convert Virtual Forces to Joint Torques
+        Eigen::Vector2d force_l(F_l, T_l);
+        Eigen::Matrix2d J_l = compute_virtual_jacobian(theta_bl_joint_pos, theta_kl);
+        Eigen::Vector2d tau_l = J_l.transpose() * force_l;
+
+        Eigen::Vector2d force_r(F_r, T_r);
+        // Right Jacobian inputs
+        // For right leg, theta_br_joint_pos = msg->position + offset.
+        // However, the URDF and Gazebo usually define leg joints symmetrically (e.g. both rotate forward with positive angle).
+        // If so, our model `theta = +sensor` implies we treat right leg same as left physics-wise?
+        // Wait, the "bot_with_sensors.xacro" likely mirrors the leg visually, but joints axes?
+        // Standard Xacro mirrors often flip axis.
+        // If the axis is flipped (e.g. axis="0 1 0" vs "0 -1 0"), then positive sensor angle means different things.
+        //
+        // IF the right leg axis is flipped in URDF, then "positive command" might mean "backward torque".
+        //
+        // Let's look at the behavior: User says "Right leg uncontrolled" (constant position).
+        // This implies either 0 torque, or torque fighting limits, or mechanical lock.
+        // If we command torque and it doesn't move, maybe the sign is wrong and it pushes into the singularity/limit?
+        //
+        // Let's try INVERTING the right leg torque commands relative to the Jacobian output.
+        // Previous logic (commented out) was: `cmd_hip_torque_r = -cmd_hip_torque_l`.
+        // If that "worked" (moved the leg) but was "wrong" (asymmetric), and our current `tau_r` logic does NOTHING...
+        // Maybe `tau_r` logic needs a sign flip because of the actuator definition?
+        //
+        // Let's check Jacobian output `tau_r`.
+        // We assume `cmd_hip_torque_r = tau_r(0)`.
+        // If the right motor axis is flipped relative to our model's q, we need a negative.
+
+        // Hypothesis: Right leg actuators need inverted commands compared to the mathematical "torque on joint q".
+
+        // Note: Left leg cmds are inverted: `cmd = -tau`.
+        // Why? `tau` is torque on the joint to produce force F.
+        // If we apply `tau` to the joint, it should work.
+        // Unless the motor direction is opposite to joint angle direction?
+        // Usually motor torque +ve accelerates joint angle +ve.
+        //
+        // Left: `cmd = -tau`. This suggests `tau` calculated is "Robot acting on Environment" or something?
+        // Or our J transpose f relation gives torque required to BALANCE force f?
+        // F = J^{-T} tau  => tau = J^T F.
+        // This tau is torque APPLIED to the system.
+        // If we send `-tau`, we are applying the opposite? This seems like reaction force logic.
+        //
+        // Let's try applying the same negative sign to Right Leg.
+        // If Left works with `-tau`, Right likely needs `-tau` too if their coordinate systems are consistent (both Z-up, Forward-X).
+
+        Eigen::Matrix2d J_r = compute_virtual_jacobian(theta_br_joint_pos, theta_kr);
+        Eigen::Vector2d tau_r = J_r.transpose() * force_r;
+
+        // Map to Actuators (Consolidated Logic)
+        // cmd = slope * tau_virtual
+        cmd_hip_torque_l = -1.0 * tau_l(0);
+        cmd_knee_torque_l = -1.0 * tau_l(1); // Slope -1
+
+        cmd_hip_torque_r = 1.0 * tau_r(0);  // Slope +1
+        cmd_knee_torque_r = -1.0 * tau_r(1); // Slope -1
+
+        // Final Clip
+        limit_torques();
+
+        // Debug Data for Plotter (Make sure u is zero-filled or meaningful)
+        Eigen::VectorXd u_debug(4);
+        u_debug << T_l, T_r, 0.0, 0.0;
+        publish_debug_data(state, state, u_debug); // Ref=State to show 0 error
+        return;
+    }
+
+    // --- Normal LQR Control ---
+
     Eigen::VectorXd ref_state;
     get_ref_state_vector(ref_state);
 
@@ -432,6 +585,7 @@ void ControllerNode::lqr_control(const Eigen::VectorXd &state) {
     double kp_roll = 1000.0;
     double kd_roll = 50.0;
     double F_roll = kp_roll * roll + kd_roll * roll_vel;
+    // double F_roll = 0.0; // Disabled as requested
 
     double F_gravity = (m_b * g) / 2.0;
 
@@ -453,23 +607,29 @@ void ControllerNode::lqr_control(const Eigen::VectorXd &state) {
 
     // Assignments
     cmd_wheel_torque_l = T_wheel_l;
-    cmd_wheel_torque_r = -T_wheel_r; // Right wheel inverted
 
-    cmd_hip_torque_l = -tau_l(0); // Left Logic Flip
-    cmd_knee_torque_l = -tau_l(1); // Left Logic Flip
+    // Original Python Logic (assumed): WheelR is flipped
+    // cmd_wheel_torque_r = -T_wheel_r;
 
-    cmd_hip_torque_r = tau_r(0); // Right leg direct
-    cmd_knee_torque_r = tau_r(1);
+    // HOWEVER, in gazebo ros2_control, usually:
+    // Positive torque on Left Wheel -> Forward ?
+    // Positive torque on Right Wheel -> Forward ?
+    // If our state model assumes Wheel L and R rotate same way for forward:
+    cmd_wheel_torque_r = T_wheel_r; // Try direct first
 
-    // Safety: If robot falls, stop motors
-    if (std::abs(theta_b) > 1.0) { // > 57 degrees
-         cmd_wheel_torque_l = 0;
-         cmd_wheel_torque_r = 0;
-         cmd_hip_torque_l = 0;
-         cmd_hip_torque_r = 0;
-         cmd_knee_torque_l = 0;
-         cmd_knee_torque_r = 0;
-    }
+    // Torque Mapping based on Kinematic Slopes
+    cmd_hip_torque_l = -1.0 * tau_l(0);
+    cmd_knee_torque_l = -1.0 * tau_l(1); // Slope -1
+
+    cmd_hip_torque_r = 1.0 * tau_r(0);
+    cmd_knee_torque_r = -1.0 * tau_r(1);
+
+
+    // --- Enforce Symmetry (Right follows Left) ---
+    // Overwrite Right commands with Left commands (adjusted for mirror symmetry)
+    // cmd_wheel_torque_r = -cmd_wheel_torque_l;
+    // cmd_hip_torque_r = -cmd_hip_torque_l;
+    // cmd_knee_torque_r = -cmd_knee_torque_l;
 
     limit_torques();
     publish_debug_data(state, ref_state, u);

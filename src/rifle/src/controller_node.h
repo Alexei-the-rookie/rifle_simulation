@@ -50,6 +50,10 @@ private:
     double theta_br_joint_pos = 0.0; // Right hip joint position (mirrored)
     double dtheta_br_joint_vel = 0.0;
 
+    bool wheel_offsets_initialized = false;
+    double theta_wl_offset = 0.0;
+    double theta_wr_offset = 0.0;
+
     // --- Virtual Leg State ---
     double L_virtual_l = 0.0;
     double DL_virtual_l = 0.0;
@@ -88,7 +92,7 @@ private:
     const double R_w = 0.058;
     const double l_thigh = 0.230;
     const double l_shank = 0.287;
-    const double target_height = 0.350;
+    const double target_height = 0.176;
 
     // Offsets to convert URDF squat pose to physical angles (Positive = Forward/Unbent)
     // URDF: Hip -0.6 (Forward 0.6), Knee 1.2 (Backward 1.2)

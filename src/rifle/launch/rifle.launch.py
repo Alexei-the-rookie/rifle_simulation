@@ -30,7 +30,16 @@ def generate_launch_description():
         executable='create',
         arguments=['-topic', 'robot_description',
                    '-name', 'wheel_leg_robot',
-                   '-z', '0.5'],
+                   '-z', '0.35',
+                   '-y', '0.0',
+                   '-x', '0.0',
+                   '-R', '0.0',
+                   '-P', '0.0',
+                   '-Y', '0.0',
+                   '-J', 'left_hip_joint', '-0.6',
+                   '-J', 'left_knee_joint', '1.2',
+                   '-J', 'right_hip_joint', '-0.6',
+                   '-J', 'right_knee_joint', '1.2'],
         output='screen'
     )
 
