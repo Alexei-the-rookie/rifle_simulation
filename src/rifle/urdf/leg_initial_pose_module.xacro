@@ -17,8 +17,8 @@
     <xacro:property name="mirror_factor" value="${-1 if mirror else 1}" />
 
     <!-- 将初始偏置归零，简化控制模型，平衡姿态由控制器去寻找 -->
-    <xacro:property name="initial_hip_angle" value="0.0" />
-    <xacro:property name="initial_knee_angle" value="0.0" />
+    <xacro:property name="initial_hip_angle" value="-0.6" />
+    <xacro:property name="initial_knee_angle" value="1.2" />
 
     <!-- ========== 大腿 (Thigh) ========== -->
     <link name="${prefix}_thigh">

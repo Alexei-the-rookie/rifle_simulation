@@ -113,6 +113,14 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True}]
     )
 
+    # 7. Plotter Node
+    plotter_node = Node(
+        package=package_name,
+        executable='plotter_node.py',
+        name='plotter_node',
+        output='screen'
+    )
+
     return LaunchDescription([
         gazebo,
         spawn_entity,
@@ -125,5 +133,6 @@ def generate_launch_description():
         load_right_hip_controller,
         load_right_knee_controller,
         load_right_wheel_controller,
-        controller_node
+        controller_node,
+        plotter_node
     ])

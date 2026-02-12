@@ -90,6 +90,13 @@ private:
     const double l_shank = 0.287;
     const double target_height = 0.350;
 
+    // Offsets to convert URDF squat pose to physical angles (Positive = Forward/Unbent)
+    // URDF: Hip -0.6 (Forward 0.6), Knee 1.2 (Backward 1.2)
+    // Internal Control assumes: Hip=0 (Vertical), Knee=0 (Straight)
+    // So we must add offsets to raw 0 readings.
+    const double offset_hip = 0.6;
+    const double offset_knee = -1.2;
+
     // --- Control Commands ---
     double cmd_wheel_torque_l = 0.0;
     double cmd_wheel_torque_r = 0.0;
@@ -98,7 +105,7 @@ private:
     double cmd_knee_torque_l = 0.0;
     double cmd_knee_torque_r = 0.0;
 
-    const double max_torque = 60.0;
+    const double max_torque = 30.0;
 
     // --- ROS Interfaces ---
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr left_hip_pub;
@@ -107,6 +114,9 @@ private:
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr right_hip_pub;
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr right_knee_pub;
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr right_wheel_pub;
+
+    // Debug publisher
+    rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr debug_pub;
 
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub;
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_state_sub;
@@ -143,6 +153,9 @@ private:
 
     void lqr_control(const Eigen::VectorXd &state);
     void fallback_pd_control(const Eigen::VectorXd &state);
+    void check_safety_and_limit(); // Renamed/Refactored from limit_torques
+    void publish_debug_data(const Eigen::VectorXd &state, const Eigen::VectorXd &ref, const Eigen::VectorXd &u);
+
     void limit_torques();
 
     bool check_all_controllers_active();
@@ -150,3 +163,4 @@ private:
 };
 
 #endif //RIFLE_WS_CONTROLLER_NODE_H
+

@@ -44,4 +44,8 @@ install(DIRECTORY launch
 install(DIRECTORY config
         DESTINATION share/${PROJECT_NAME})
 
+# 安装 Plotter 脚本
+install(PROGRAMS scripts/plotter_node.py
+        DESTINATION lib/${PROJECT_NAME})
+
 ament_package()

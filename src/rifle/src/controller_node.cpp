@@ -25,6 +25,9 @@ ControllerNode::ControllerNode() : Node("controller_node") {
     cmd_vel_sub = this->create_subscription<geometry_msgs::msg::Twist>(
         "/cmd_vel", 10, std::bind(&ControllerNode::cmd_vel_callback, this, std::placeholders::_1));
 
+    // Debug Publisher
+    debug_pub = this->create_publisher<std_msgs::msg::Float64MultiArray>("/rifle/debug_state", 10);
+
     // Initialize parameters and LQR
     init_lqr();
 
@@ -94,7 +97,7 @@ void ControllerNode::init_lqr() {
     // Replicating Python structure:
     // U = [T_bl_l, T_bl_r, T_lw_l, T_lw_r]
     // R diag = [1.0, 1.0, 10.0, 10.0] -> Leg=1, Wheel=10.
-    r_diag << 1.0, 1.0, 10.0, 10.0;
+    r_diag << 20.0, 20.0, 1.0, 1.0;
     R = r_diag.asDiagonal();
 
     build_system_matrix();
@@ -277,14 +280,14 @@ void ControllerNode::joint_state_callback(const sensor_msgs::msg::JointState::Sh
     // Left Hip
     int idx = get_idx("left_hip_joint");
     if (idx != -1) {
-        theta_bl_joint_pos = msg->position[idx];
-        dtheta_bl_joint_vel = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
+        theta_bl_joint_pos = -msg->position[idx] + offset_hip;
+        dtheta_bl_joint_vel = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
     }
     // Left Knee
     idx = get_idx("left_knee_joint");
     if (idx != -1) {
-        theta_kl = msg->position[idx];
-        dtheta_kl = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
+        theta_kl = -msg->position[idx] + offset_knee;
+        dtheta_kl = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
     }
     // Left Wheel
     idx = get_idx("left_wheel_joint");
@@ -298,13 +301,13 @@ void ControllerNode::joint_state_callback(const sensor_msgs::msg::JointState::Sh
     // Logic: theta_model = -theta_sensor
     idx = get_idx("right_hip_joint");
     if (idx != -1) {
-        theta_br_joint_pos = -msg->position[idx];
-        dtheta_br_joint_vel = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
+        theta_br_joint_pos = msg->position[idx] + offset_hip;
+        dtheta_br_joint_vel = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
     }
     idx = get_idx("right_knee_joint");
     if (idx != -1) {
-        theta_kr = -msg->position[idx];
-        dtheta_kr = msg->velocity.size() > (size_t)idx ? -msg->velocity[idx] : 0.0;
+        theta_kr = msg->position[idx] + offset_knee;
+        dtheta_kr = msg->velocity.size() > (size_t)idx ? msg->velocity[idx] : 0.0;
     }
     idx = get_idx("right_wheel_joint");
     if (idx != -1) {
@@ -326,7 +329,7 @@ void ControllerNode::update_virtual_leg_states() {
     double q1_l = theta_bl_joint_pos;
     double q2_l = theta_kl;
 
-    double x_l = -l1 * std::sin(q1_l) - l2 * std::sin(q1_l + q2_l);
+    double x_l = l1 * std::sin(q1_l) + l2 * std::sin(q1_l + q2_l);
     double z_l = -l1 * std::cos(q1_l) - l2 * std::cos(q1_l + q2_l);
 
     L_virtual_l = std::sqrt(x_l * x_l + z_l * z_l);
@@ -342,7 +345,7 @@ void ControllerNode::update_virtual_leg_states() {
     double q1_r = theta_br_joint_pos;
     double q2_r = theta_kr;
 
-    double x_r = -l1 * std::sin(q1_r) - l2 * std::sin(q1_r + q2_r);
+    double x_r = l1 * std::sin(q1_r) + l2 * std::sin(q1_r + q2_r);
     double z_r = -l1 * std::cos(q1_r) - l2 * std::cos(q1_r + q2_r);
 
     L_virtual_r = std::sqrt(x_r * x_r + z_r * z_r);
@@ -364,13 +367,13 @@ Eigen::Matrix2d ControllerNode::compute_virtual_jacobian(double q1, double q2) {
     double s12 = std::sin(q1 + q2);
     double c12 = std::cos(q1 + q2);
 
-    double x = -l1 * s1 - l2 * s12;
+    double x = l1 * s1 + l2 * s12;
     double z = -l1 * c1 - l2 * c12;
     double L2 = x * x + z * z;
     double L = std::sqrt(L2);
 
-    double dxdq1 = -l1 * c1 - l2 * c12;
-    double dxdq2 = -l2 * c12;
+    double dxdq1 = l1 * c1 + l2 * c12;
+    double dxdq2 = l2 * c12;
     double dzdq1 = l1 * s1 + l2 * s12;
     double dzdq2 = l2 * s12;
 
@@ -450,15 +453,52 @@ void ControllerNode::lqr_control(const Eigen::VectorXd &state) {
 
     // Assignments
     cmd_wheel_torque_l = T_wheel_l;
-    cmd_wheel_torque_r = -T_wheel_r; // Right wheel mirror
+    cmd_wheel_torque_r = -T_wheel_r; // Right wheel inverted
 
-    cmd_hip_torque_l = tau_l(0);
-    cmd_knee_torque_l = tau_l(1);
+    cmd_hip_torque_l = -tau_l(0); // Left Logic Flip
+    cmd_knee_torque_l = -tau_l(1); // Left Logic Flip
 
-    cmd_hip_torque_r = -tau_r(0); // Right leg mirror
-    cmd_knee_torque_r = -tau_r(1);
+    cmd_hip_torque_r = tau_r(0); // Right leg direct
+    cmd_knee_torque_r = tau_r(1);
+
+    // Safety: If robot falls, stop motors
+    if (std::abs(theta_b) > 1.0) { // > 57 degrees
+         cmd_wheel_torque_l = 0;
+         cmd_wheel_torque_r = 0;
+         cmd_hip_torque_l = 0;
+         cmd_hip_torque_r = 0;
+         cmd_knee_torque_l = 0;
+         cmd_knee_torque_r = 0;
+    }
 
     limit_torques();
+    publish_debug_data(state, ref_state, u);
+}
+
+void ControllerNode::publish_debug_data(const Eigen::VectorXd &state, const Eigen::VectorXd &ref, const Eigen::VectorXd &u) {
+    if (debug_pub->get_subscription_count() == 0) return;
+
+    std_msgs::msg::Float64MultiArray msg;
+    // 0: timestamp
+    msg.data.push_back(this->now().seconds());
+    // 1-10: state
+    for(int i=0; i<10; ++i) msg.data.push_back(state(i));
+    // 11-20: ref
+    for(int i=0; i<10; ++i) msg.data.push_back(ref(i));
+    // 21-24: u (LQR output: T_vl, T_vr, T_wl, T_wr)
+    for(int i=0; i<4; ++i) msg.data.push_back(u(i));
+    // 25-30: final torques (HipL, KneeL, WheelL, HipR, KneeR, WheelR)
+    msg.data.push_back(cmd_hip_torque_l);
+    msg.data.push_back(cmd_knee_torque_l);
+    msg.data.push_back(cmd_wheel_torque_l);
+    msg.data.push_back(cmd_hip_torque_r);
+    msg.data.push_back(cmd_knee_torque_r);
+    msg.data.push_back(cmd_wheel_torque_r);
+    // 31-32: Virtual Leg Lengths
+    msg.data.push_back(L_virtual_l);
+    msg.data.push_back(L_virtual_r);
+
+    debug_pub->publish(msg);
 }
 
 void ControllerNode::fallback_pd_control(const Eigen::VectorXd &state) {
@@ -494,7 +534,13 @@ void ControllerNode::fallback_pd_control(const Eigen::VectorXd &state) {
 }
 
 void ControllerNode::limit_torques() {
-    auto clip = [&](double val) { return std::clamp(val, -max_torque, max_torque); };
+    auto clip = [&](double val) -> double {
+        if (std::isnan(val) || std::isinf(val)) {
+             RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "NaN/Inf torque detected! Resetting to 0.");
+             return 0.0;
+        }
+        return std::clamp(val, -max_torque, max_torque);
+    };
     cmd_wheel_torque_l = clip(cmd_wheel_torque_l);
     cmd_wheel_torque_r = clip(cmd_wheel_torque_r);
     cmd_hip_torque_l = clip(cmd_hip_torque_l);
