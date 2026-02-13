@@ -30,7 +30,7 @@ def generate_launch_description():
         executable='create',
         arguments=['-topic', 'robot_description',
                    '-name', 'wheel_leg_robot',
-                   '-z', '0.35',
+                   '-z', '0.05', # Set to ~0.0 as URDF now has fixed world joint at 0.45m
                    '-y', '0.0',
                    '-x', '0.0',
                    '-R', '0.0',
@@ -63,54 +63,93 @@ def generate_launch_description():
         output='screen'
     )
 
-    # 5. Controller Spawners
+    # 5. Controller Spawners (Sequenced to avoid timeouts)
     load_joint_state_broadcaster = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["joint_state_broadcaster"],
+        arguments=["joint_state_broadcaster", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_left_hip_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["left_hip_joint_controller"],
+        arguments=["left_hip_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_left_knee_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["left_knee_joint_controller"],
+        arguments=["left_knee_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_left_wheel_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["left_wheel_joint_controller"],
+        arguments=["left_wheel_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_right_hip_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["right_hip_joint_controller"],
+        arguments=["right_hip_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_right_knee_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["right_knee_joint_controller"],
+        arguments=["right_knee_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
     )
 
     load_right_wheel_controller = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["right_wheel_joint_controller"],
+        arguments=["right_wheel_joint_controller", "--controller-manager-timeout", "60"],
         output="screen",
+    )
+
+    # Chain spawners
+    spawn_jsc = load_joint_state_broadcaster
+    spawn_l_hip = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=spawn_jsc,
+            on_exit=[load_left_hip_controller]
+        )
+    )
+    spawn_l_knee = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=load_left_hip_controller,
+            on_exit=[load_left_knee_controller]
+        )
+    )
+    spawn_l_wheel = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=load_left_knee_controller,
+            on_exit=[load_left_wheel_controller]
+        )
+    )
+    spawn_r_hip = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=load_left_wheel_controller,
+            on_exit=[load_right_hip_controller]
+        )
+    )
+    spawn_r_knee = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=load_right_hip_controller,
+            on_exit=[load_right_knee_controller]
+        )
+    )
+    spawn_r_wheel = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=load_right_knee_controller,
+            on_exit=[load_right_wheel_controller]
+        )
     )
 
     # 6. Custom Controller Node
@@ -135,13 +174,13 @@ def generate_launch_description():
         spawn_entity,
         robot_state_publisher,
         bridge,
-        load_joint_state_broadcaster,
-        load_left_hip_controller,
-        load_left_knee_controller,
-        load_left_wheel_controller,
-        load_right_hip_controller,
-        load_right_knee_controller,
-        load_right_wheel_controller,
+        spawn_jsc,
+        spawn_l_hip,
+        spawn_l_knee,
+        spawn_l_wheel,
+        spawn_r_hip,
+        spawn_r_knee,
+        spawn_r_wheel,
         controller_node,
         plotter_node
     ])

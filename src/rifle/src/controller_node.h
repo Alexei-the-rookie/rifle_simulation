@@ -92,6 +92,7 @@ private:
     const double R_w = 0.058;
     const double l_thigh = 0.230;
     const double l_shank = 0.287;
+    // Updated target height to match semi-tight spawn (prevent startup collapse)
     const double target_height = 0.176;
 
     // Offsets to convert URDF squat pose to physical angles (Positive = Forward/Unbent)

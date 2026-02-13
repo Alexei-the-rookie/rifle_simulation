@@ -17,6 +17,7 @@
     <xacro:property name="mirror_factor" value="${-1 if mirror else 1}" />
 
     <!-- 将初始偏置归零，简化控制模型，平衡姿态由控制器去寻找 -->
+    <!-- Semi-tight pose: Half of previous angles -->
     <xacro:property name="initial_hip_angle" value="-0.6" />
     <xacro:property name="initial_knee_angle" value="1.2" />
 
@@ -50,7 +51,7 @@
       <child link="${prefix}_thigh"/>
       <origin rpy="0 ${initial_hip_angle} 0" xyz="${x} ${y} ${z}"/>
       <axis xyz="0 ${mirror_factor} 0"/>
-      <limit lower="-3.0" upper="1.0" effort="30.0" velocity="10.0"/>
+      <limit lower="-3.0" upper="3.0" effort="30.0" velocity="10.0"/>
     </joint>
 
     <!-- ========== 小腿 (Shank) ========== -->
