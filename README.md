@@ -16,7 +16,7 @@
 - 偏航角速度 PI + 左右腿剪刀模态 PD + 差动轮力矩前馈补偿。
 - Roll 姿态 PD 稳定（左右腿支撑力差）。
 - 发布平面里程计 `/odom`（20 Hz）。
-- 发布调试状态 `/rifle/debug_state`，由 `plotter_node.py` 记录并绘制仿真曲线。
+- 发布调试状态 `/rifle/debug_state`，由 C++ `plotter_node` 记录并绘制仿真曲线。
 - 自带 `teleop_twist_keyboard` 启动项（需要 `xterm`）。
 
 ---
@@ -28,7 +28,7 @@
 - Ubuntu 24.04
 - ROS 2 Jazzy
 - Gazebo Sim（`gz sim` 8 / Harmonic）
-- Python 3.12（系统 `/usr/bin/python3`）
+- C++17 编译器、Eigen3、Cairo（绘图节点依赖）
 
 主要 ROS 包：
 
@@ -37,8 +37,6 @@
 - `robot_state_publisher`、`xacro`
 - `teleop_twist_keyboard`
 - `geometry_msgs`、`sensor_msgs`、`nav_msgs`、`std_msgs`、`controller_manager_msgs`
-
-> 注意：本包 Python 节点使用 `#!/usr/bin/python3`，不要在 conda 环境中改成 `#!/usr/bin/env python3`。如果 `python3` 被 conda 的 Python 3.13 覆盖，可能找不到 ROS 2 Jazzy 的 `rclpy` 扩展。
 
 ---
 
@@ -52,12 +50,10 @@ src/rifle/
 │   └── controllers.yaml             # 100 Hz ros2_control 控制器配置
 ├── launch/
 │   └── rifle.launch.py              # 一键启动 Gazebo + 控制器 + plotter + teleop
-├── scripts/
-│   ├── initial_pose_controller.py   # 核心 LQR/运动控制/里程计节点
-│   ├── startup_activator.py         # 激活控制器并解除 Gazebo 暂停
-│   └── plotter_node.py              # 记录 /rifle/debug_state 并绘图
 ├── src/
-│   └── controller_node.cpp/.h       # 旧版 C++ 控制器（当前启动未使用）
+│   ├── controller_node.cpp/.h       # 核心 LQR/运动控制/里程计节点（C++）
+│   ├── startup_activator.cpp        # 激活控制器并解除 Gazebo 暂停（C++）
+│   └── plotter_node.cpp             # 记录 /rifle/debug_state 并绘图（C++/Cairo）
 └── urdf/
     ├── bot_with_sensors.xacro       # 含 IMU 的机器人总装
     ├── wheel_leg_initial_pose.xacro # 机体、左右腿和 ros2_control 接口
@@ -94,9 +90,9 @@ ros2 launch rifle rifle.launch.py
 2. 以 `(0, 0, 0.234)` 生成 `wheel_leg_robot`；
 3. 桥接 Gazebo 的 `/imu` 与 `/clock`；
 4. 以 `--inactive` 方式加载并配置所有控制器；
-5. `startup_activator.py` 调用 `/controller_manager/switch_controller` 激活控制器，并调用 Gazebo `/world/empty/control` 解除暂停；
-6. 启动 `initial_pose_controller.py`，等待关节状态与六个关节控制器话题就绪后开始 LQR 控制；
-7. 启动 `plotter_node.py` 记录数据，并按需弹出 `xterm` 窗口运行 `teleop_twist_keyboard`。
+5. `startup_activator` 调用 `/controller_manager/switch_controller` 激活控制器，并调用 Gazebo `/world/empty/control` 解除暂停；
+6. 启动 `controller_node`，等待关节状态与六个关节控制器话题就绪后开始 LQR 控制；
+7. 启动 `plotter_node` 记录数据，并按需弹出 `xterm` 窗口运行 `teleop_twist_keyboard`。
 
 > 若系统没有安装 `xterm` 或需要无界面运行，可加 `teleop:=false` 关闭键盘节点；无界面仿真可用 `gz_args:='-s empty.sdf'`。
 
@@ -286,7 +282,7 @@ v_ref += a_ref * dt
 
 ## 主要参数
 
-所有关键参数位于 [`src/rifle/scripts/initial_pose_controller.py`](src/rifle/scripts/initial_pose_controller.py) 中。
+所有关键参数位于 [`src/rifle/src/controller_node.h`](src/rifle/src/controller_node.h) 和 [`src/rifle/src/controller_node.cpp`](src/rifle/src/controller_node.cpp) 中。
 
 | 参数 | 数值 | 说明 |
 |---|---:|---|
@@ -345,7 +341,7 @@ v_ref += a_ref * dt
 
 ### 服务调用
 
-- `startup_activator.py` 调用 `/controller_manager/switch_controller` 激活全部控制器；
+- `startup_activator` 调用 `/controller_manager/switch_controller` 激活全部控制器；
 - 通过 `gz service -s /world/empty/control` 解除 Gazebo 暂停。
 
 ---
@@ -366,26 +362,17 @@ Gazebo 仿真已解除暂停
 
 1. **Gazebo 一直暂停，机器人不动**
    - 确认日志中 `startup_activator` 已成功激活控制器并打印 `Gazebo 仿真已解除暂停`。
-   - 确认没有终端把启动过程中断；本仓库的启动脚本使用 `/usr/bin/python3` 绝对路径。
    - 若手动使用 `gz sim`，记得在控制器激活后再解除暂停，以免机器人无控制倒下。
 
-2. **Python 节点报 `rclpy` / `_rclpy_pybind11` 错误**
-   - 检查是否某个 `python3` 指向 conda Python 3.13：
-     ```bash
-     which python3
-     /usr/bin/python3 --version
-     ```
-   - 本包脚本 shebang 已固定为 `#!/usr/bin/python3`，不要改为 `#!/usr/bin/env python3`。
-
-3. **机器人启动后立即倒下**
+2. **机器人启动后立即倒下**
    - 检查 `controllers.yaml` 是否被正确安装到 `install/rifle/share/rifle/config/`；
    - 检查 `robot_description` 是否正常加载、IMU 与 `/joint_states` 是否收到数据；
    - 确认初始生成高度仍为 `z=0.234`，且 URDF 中的 `virtual_leg_target_length` 为 `0.176`。
 
-4. **`teleop_twist_keyboard` 窗口没弹出**
+3. **`teleop_twist_keyboard` 窗口没弹出**
    - 系统可能没有安装 `xterm`。可直接使用上面的 `ros2 topic pub` 示例控制，或使用无界面终端手动发布 `/cmd_vel`。
 
-5. **`/odom` 轨迹漂移**
+4. **`/odom` 轨迹漂移**
    - 这是基于轮速和 IMU 航向的近似里程计，长时间运行存在累积误差，属于当前仿真的预期限制。
 
 ---

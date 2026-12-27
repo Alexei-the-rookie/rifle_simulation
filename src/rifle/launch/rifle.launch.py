@@ -87,7 +87,7 @@ def generate_launch_description():
     # 发出激活请求后再解除 Gazebo 暂停，保证控制循环接手时机器人姿态未变
     startup_activator = Node(
         package=package_name,
-        executable='startup_activator.py',
+        executable='startup_activator',
         output='screen',
         parameters=[{'controllers': controllers}]
     )
@@ -110,7 +110,7 @@ def generate_launch_description():
     # 纯 LQR 轮腿控制器
     lqr_controller = Node(
         package=package_name,
-        executable='initial_pose_controller.py',
+        executable='controller_node',
         output='screen',
         parameters=[{'use_sim_time': True}]
     )
@@ -118,7 +118,7 @@ def generate_launch_description():
     # 数据记录与绘图节点
     plotter_node = Node(
         package=package_name,
-        executable='plotter_node.py',
+        executable='plotter_node',
         output='screen'
     )
 
