@@ -240,6 +240,7 @@ void ControllerNode::update_virtual_leg_states() {
     double l2 = l_shank;
 
     auto calc_leg = [&](double q1, double q2, double dq1, double dq2, double &L, double &th, double &DL, double &dth, const char* name) {
+        (void)name;
         // Geometric Resolution (Triangle Solution) / Forward Kinematics
         double x = l1 * std::sin(q1) + l2 * std::sin(q1 + q2);
         double z = -l1 * std::cos(q1) - l2 * std::cos(q1 + q2);

@@ -1,186 +1,147 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, RegisterEventHandler, ExecuteProcess
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
-import xacro
+from launch_ros.parameter_descriptions import ParameterValue
+
 
 def generate_launch_description():
     package_name = 'rifle'
     pkg_share = get_package_share_directory(package_name)
 
-    # Process Xacro
-    xacro_file = os.path.join(pkg_share, 'urdf', 'bot_with_sensors.xacro')
-    doc = xacro.process_file(xacro_file)
-    robot_description_config = doc.toxml()
+    gz_args_arg = DeclareLaunchArgument(
+        'gz_args',
+        default_value='empty.sdf',
+        description='Gazebo Sim arguments (use -s for headless)'
+    )
+    teleop_arg = DeclareLaunchArgument(
+        'teleop',
+        default_value='true',
+        description='Launch teleop_twist_keyboard in xterm'
+    )
 
-    # 1. Start Gazebo Sim
-    gazebo = IncludeLaunchDescription(
+    # 使用带传感器的 URDF
+    urdf_file = os.path.join(pkg_share, 'urdf', 'bot_with_sensors.xacro')
+
+    gazebo_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
         ),
-        launch_arguments={'gz_args': '-r empty.sdf'}.items(),
+        launch_arguments={'gz_args': LaunchConfiguration('gz_args')}.items()
     )
 
-    # 2. Spawn Robot
-    spawn_entity = Node(
-        package='ros_gz_sim',
-        executable='create',
-        arguments=['-topic', 'robot_description',
-                   '-name', 'wheel_leg_robot',
-                   '-z', '0.05', # Set to ~0.0 as URDF now has fixed world joint at 0.45m
-                   '-y', '0.0',
-                   '-x', '0.0',
-                   '-R', '0.0',
-                   '-P', '0.0',
-                   '-Y', '0.0',
-                   '-J', 'left_hip_joint', '-0.6',
-                   '-J', 'left_knee_joint', '1.2',
-                   '-J', 'right_hip_joint', '-0.6',
-                   '-J', 'right_knee_joint', '1.2'],
-        output='screen'
-    )
-
-    # 3. Publish Robot State
     robot_state_publisher = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
-        name='robot_state_publisher',
-        output='screen',
-        parameters=[{'robot_description': robot_description_config, 'use_sim_time': True}]
+        parameters=[{
+            'use_sim_time': True,
+            'robot_description': ParameterValue(Command(['xacro ', urdf_file]), value_type=str)
+        }]
     )
 
-    # 4. Bridge
+    spawn_entity = Node(
+        package='ros_gz_sim',
+        executable='create',
+        arguments=[
+            '-name', 'wheel_leg_robot',
+            '-topic', 'robot_description',
+            '-x', '0.0', '-y', '0.0', '-z', '0.234'
+        ]
+    )
+
+    # Bridge Gazebo IMU and Clock to ROS
     bridge = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
         arguments=[
-            '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
-            '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU'
+            '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
+            '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'
         ],
         output='screen'
     )
 
-    # 5. Controller Spawners (Sequenced to avoid timeouts)
-    load_joint_state_broadcaster = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["joint_state_broadcaster", "--controller-manager-timeout", "60"],
-        output="screen",
+    controllers = [
+        'joint_state_broadcaster',
+        'left_hip_joint_controller',
+        'left_knee_joint_controller',
+        'left_wheel_joint_controller',
+        'right_hip_joint_controller',
+        'right_knee_joint_controller',
+        'right_wheel_joint_controller'
+    ]
+
+    # Gazebo 以暂停状态启动：先加载并配置控制器，避免机器人在控制上线前倒下
+    configure_controllers = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['--inactive'] + controllers,
+        parameters=[{'use_sim_time': True}],
+        output='screen'
     )
 
-    load_left_hip_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["left_hip_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    load_left_knee_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["left_knee_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    load_left_wheel_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["left_wheel_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    load_right_hip_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["right_hip_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    load_right_knee_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["right_knee_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    load_right_wheel_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["right_wheel_joint_controller", "--controller-manager-timeout", "60"],
-        output="screen",
-    )
-
-    # Chain spawners
-    spawn_jsc = load_joint_state_broadcaster
-    spawn_l_hip = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=spawn_jsc,
-            on_exit=[load_left_hip_controller]
-        )
-    )
-    spawn_l_knee = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=load_left_hip_controller,
-            on_exit=[load_left_knee_controller]
-        )
-    )
-    spawn_l_wheel = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=load_left_knee_controller,
-            on_exit=[load_left_wheel_controller]
-        )
-    )
-    spawn_r_hip = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=load_left_wheel_controller,
-            on_exit=[load_right_hip_controller]
-        )
-    )
-    spawn_r_knee = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=load_right_hip_controller,
-            on_exit=[load_right_knee_controller]
-        )
-    )
-    spawn_r_wheel = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=load_right_knee_controller,
-            on_exit=[load_right_wheel_controller]
-        )
-    )
-
-    # 6. Custom Controller Node
-    controller_node = Node(
+    # 发出激活请求后再解除 Gazebo 暂停，保证控制循环接手时机器人姿态未变
+    startup_activator = Node(
         package=package_name,
-        executable='controller_node',
-        name='controller_node',
+        executable='startup_activator.py',
+        output='screen',
+        parameters=[{'controllers': controllers}]
+    )
+
+    # Delay start of controllers until "create" (spawn_entity) finishes
+    delay_controllers_after_spawn = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=spawn_entity,
+            on_exit=[configure_controllers]
+        )
+    )
+
+    activate_controllers_after_configure = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=configure_controllers,
+            on_exit=[startup_activator]
+        )
+    )
+
+    # 纯 LQR 轮腿控制器
+    lqr_controller = Node(
+        package=package_name,
+        executable='initial_pose_controller.py',
         output='screen',
         parameters=[{'use_sim_time': True}]
     )
 
-    # 7. Plotter Node
+    # 数据记录与绘图节点
     plotter_node = Node(
         package=package_name,
         executable='plotter_node.py',
-        name='plotter_node',
         output='screen'
     )
 
+    # 键盘控制（可选，需要 xterm）
+    teleop_twist_keyboard = Node(
+        package='teleop_twist_keyboard',
+        executable='teleop_twist_keyboard',
+        name='teleop_twist_keyboard',
+        output='screen',
+        prefix='xterm -e',
+        condition=IfCondition(LaunchConfiguration('teleop'))
+    )
+
     return LaunchDescription([
-        gazebo,
-        spawn_entity,
+        gz_args_arg,
+        teleop_arg,
+        gazebo_launch,
         robot_state_publisher,
+        spawn_entity,
         bridge,
-        spawn_jsc,
-        spawn_l_hip,
-        spawn_l_knee,
-        spawn_l_wheel,
-        spawn_r_hip,
-        spawn_r_knee,
-        spawn_r_wheel,
-        controller_node,
-        plotter_node
+        delay_controllers_after_spawn,
+        activate_controllers_after_configure,
+        lqr_controller,
+        plotter_node,
+        teleop_twist_keyboard,
     ])
